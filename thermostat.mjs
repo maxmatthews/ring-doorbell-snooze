@@ -94,12 +94,15 @@ export const DEFAULTS = {
 // --- Room sensor -----------------------------------------------------------------
 
 /**
- * Which reading a sample's indoorF came from: "room" (a Dirigera sensor) or
- * "unit" (the heat pump's own). Samples from before room sensors are "unit".
- * The two sit a degree or two apart, so a warm-up, cool-down or bad-reading
- * check never spans a switch between them.
+ * Which reading a sample's indoorF came from: "unit" (the heat pump's own),
+ * or "room" plus the Dirigera sensor's id (indoorSensor). Samples from before
+ * room sensors are "unit"; bedroom samples from before ids were recorded are
+ * plain "room". Readings sit a degree or two apart from sensor to sensor, so
+ * a warm-up, cool-down or bad-reading check never spans a switch between them.
+ * Runs already learned from another sensor keep counting until newer ones
+ * replace them.
  */
-export const indoorSource = (s) => s.indoorSource || "unit";
+export const indoorSource = (s) => `${s.indoorSource || "unit"}${s.indoorSensor ? `:${s.indoorSensor}` : ""}`;
 
 /**
  * The Dirigera environment sensor called `want`: by its name or its room's,

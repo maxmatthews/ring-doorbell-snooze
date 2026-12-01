@@ -408,8 +408,9 @@ later.
 ### Indoor temperature: room sensor
 
 The unit reports the indoor temperature in whole degrees from its own sensor.
-With `THERMOSTAT_ROOM_SENSOR` set (here, `Primary Bedroom`, an IKEA ALPSTUGA
-on the Dirigera hub), every tick reads that sensor instead, to a tenth of a
+With `THERMOSTAT_ROOM_SENSOR` set (here, `Living Room`, an IKEA ALPSTUGA
+on the Dirigera hub; the Primary Bedroom one until 2026-12-01), every tick
+reads that sensor instead, to a tenth of a
 degree, and all of the above runs on it: when the preheat starts, the away
 floor and bank, the return warm-up, and the learning. The unit's own reading
 is still recorded beside it (`unitIndoorF`). The dashboard draws it as a faint
@@ -417,12 +418,13 @@ dashed line, which shows how the two compare while heating.
 
 When the sensor can't be read, the tick falls back to the unit's reading:
 it's unreachable, more than 30 minutes stale, or the hub is down. Every
-sample records which one it used (`indoorSource`). A warm-up, cool-down or
-bad-reading check never spans a switch between the two, since they sit a
-degree or two apart. Runs learned from the unit's sensor keep counting until
-enough bedroom runs replace them.
+sample records which one it used (`indoorSource`, and `indoorSensor` for the
+room sensor's id). A warm-up, cool-down or bad-reading check never spans a
+switch between sensors, the unit's or another room's, since they sit a degree
+or two apart. Runs learned from an earlier sensor keep counting until enough
+runs from the current one replace them.
 
-The unit still holds its setpoint on **its own** sensor. If the bedroom runs
+The unit still holds its setpoint on **its own** sensor. If the room runs
 cooler or warmer than that while heating, the house lands a little off 64°F.
 The two lines on the dashboard show by how much, and the setpoint can be
 offset once there are a few nights of data.

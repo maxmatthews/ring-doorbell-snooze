@@ -1976,6 +1976,7 @@ async function thermostatTick() {
       ...reading,
       indoorF: fromRoom ? room.indoorF : reading.indoorF,
       indoorSource: fromRoom ? "room" : "unit",
+      ...(fromRoom ? { indoorSensor: roomSensorId } : {}), // which room sensor -- see indoorSource()
       unitIndoorF: reading.indoorF,
       outdoorF: outdoor?.nowF ?? null,
       away: !!thermostatState.away,

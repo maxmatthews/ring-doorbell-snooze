@@ -639,6 +639,19 @@ test("room sensor: °C to °F to a tenth, while it's fresh and reachable", () =>
   assert.match(roomSensorF(null, now).error, /not found/);
 });
 
+test("room sensor: a run never spans a move to another room's sensor", () => {
+  // A warm-up read from the bedroom, then (after the switch) from the living room.
+  const s = seq([53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64], { targetF: 64, indoorSource: "room" })
+    .map((x, i) => ({ ...x, t: +at(19, 2) + i * 10 * 60000, ...(i >= 6 ? { indoorSensor: "living_1" } : {}) }));
+  assert.deepEqual(extractWarmups(s).map((r) => [r.startF, r.endF]), [[53, 58], [59, 64]], "bedroom (no id, from before ids) and living room apart");
+  // Two sensors with ids are apart too; the same sensor is one run.
+  const ids = s.map((x, i) => ({ ...x, indoorSensor: i >= 6 ? "living_1" : "bed_1" }));
+  assert.equal(extractWarmups(ids).length, 2);
+  assert.equal(extractWarmups(s.map((x) => ({ ...x, indoorSensor: "living_1" }))).length, 1);
+  // ...and the living room reading 4°F lower than the bedroom isn't a bad reading.
+  assert.deepEqual(kept([{ t: +at(19, 1), indoorF: 64, indoorSource: "room" }, { t: +at(19, 1, 5), indoorF: 60, indoorSource: "room", indoorSensor: "living_1" }]), [64, 60]);
+});
+
 test("room sensor: learning never mixes the two sensors", () => {
   // A warm-up whose reading switches from the unit's sensor to the room's halfway.
   // Ten minutes apart, so each half is long enough to count on its own.
