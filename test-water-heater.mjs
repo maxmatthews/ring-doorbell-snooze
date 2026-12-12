@@ -2,7 +2,7 @@
  * Tests for the water heater schedule and reconciliation logic. Run: npm test
  */
 
-import { waterHeaterSchedule, planWaterHeater, summarizeWaterHeater, diffWaterHeater, normalizeMode, retryDelayMs } from "./water-heater.mjs";
+import { waterHeaterSchedule, planWaterHeater, summarizeWaterHeater, diffWaterHeater, normalizeMode, retryDelayMs, scheduleResumeAt } from "./water-heater.mjs";
 import assert from "node:assert/strict";
 
 let passed = 0;
@@ -28,6 +28,17 @@ test("schedule: on at 23:00 the night before, 120°F from the 06:00 after", () =
   const s = waterHeaterSchedule(at(29, 17), at(24, 18)); // back Sunday 5 PM, set Tuesday
   assert.equal(+s.onAt, +at(28, 23));
   assert.equal(+s.dropAt, +at(29, 6));
+  assert.equal(+s.resumeAt, +at(29, 7), "EcoNet schedule resumed at 07:00");
+});
+
+test("schedule: the resume always follows the drop, the same morning", () => {
+  for (const [ret, now] of [[at(25, 5), at(24, 18)], [at(25, 5, 30), at(25, 5, 30)], [at(25, 17), at(25, 10)], [at(24, 17), at(24, 17)]]) {
+    const s = waterHeaterSchedule(ret, now);
+    assert.equal(+s.resumeAt - +s.dropAt, 3600_000, `back ${ret}, set ${now}`);
+  }
+  // A resume time equal to the drop time resumes right at the drop, not a day later.
+  const same = waterHeaterSchedule(at(29, 17), at(24, 18), { resumeTime: "06:00" });
+  assert.equal(+same.resumeAt, +at(29, 6));
 });
 
 test("schedule: back in the small hours -- still the night before, still 06:00", () => {
@@ -76,7 +87,7 @@ test("schedule: a return across the end of the month", () => {
 
 // --- Plan --------------------------------------------------------------------
 
-const sch = { onAt: at(28, 23).toISOString(), dropAt: at(29, 6).toISOString() };
+const sch = { onAt: at(28, 23).toISOString(), dropAt: at(29, 6).toISOString(), resumeAt: at(29, 7).toISOString() };
 
 test("plan: away -> off, until the night before you're back", () => {
   assert.equal(plan(at(25, 12), true, null).enabled, false);
@@ -94,8 +105,23 @@ test("plan: from 23:00 the night before, Energy Saver at 140°F", () => {
 test("plan: 120°F from 06:00, whether or not away mode has ended yet", () => {
   for (const away of [true, false]) {
     const p = plan(at(29, 6), away, sch);
-    assert.deepEqual([p.enabled, p.setpointF, p.final], [true, 120, true]);
+    assert.deepEqual([p.enabled, p.setpointF, p.final], [true, 120, false]);
+    assert.equal(plan(at(29, 6, 59), away, sch).setpointF, 120);
   }
+});
+
+test("plan: from 07:00, resume EcoNet's schedule -- the last step", () => {
+  for (const away of [true, false]) {
+    const p = plan(at(29, 7), away, sch);
+    assert.deepEqual([p.resume, p.final, p.enabled], [true, true, undefined]);
+  }
+});
+
+test("plan: a schedule saved before resumeAt existed resumes at 07:00 after its drop", () => {
+  const old = { onAt: sch.onAt, dropAt: sch.dropAt };
+  assert.equal(+scheduleResumeAt(old), +at(29, 7));
+  assert.equal(plan(at(29, 6, 30), false, old).setpointF, 120);
+  assert.equal(plan(at(29, 7), false, old).resume, true);
 });
 
 test("plan: home with nothing scheduled -> left alone", () => {
@@ -205,6 +231,29 @@ test("diff: what this unit can't do is reported, not sent", () => {
   assert.match(low.problems[0], /140°F is outside the heater's 110–135°F/);
   const noMode = diff({ "@MODE": { value: 0, constraints: { enumText: ["HEAT PUMP", "ELECTRIC"] } } }, boost);
   assert.match(noMode.problems[0], /no ENERGY_SAVING mode/);
+});
+
+// --- EcoNet's own schedule ----------------------------------------------------------
+
+const resume = { resume: true, final: true };
+
+test("schedule status: read from @SCHEDULESTATUS, null where the unit has none", () => {
+  assert.equal(summarizeWaterHeater(heater({ "@SCHEDULESTATUS": "Following Schedule" })).scheduleStatus, "Following Schedule");
+  assert.equal(summarizeWaterHeater(heater({ "@SCHEDULESTATUS": "Schedule overridden " })).scheduleStatus, "Schedule overridden");
+  assert.equal(summarizeWaterHeater(heater({ "@SCHEDULESTATUS": "" })).scheduleStatus, "");
+  assert.equal(summarizeWaterHeater(heater()).scheduleStatus, null);
+});
+
+test("resume: @SCHEDULERESUME until the unit reports it's following its schedule", () => {
+  assert.deepEqual(diff({ "@SCHEDULESTATUS": "Schedule overridden" }, resume).payloads, [{ "@SCHEDULERESUME": "resume" }]);
+  assert.deepEqual(diff({ "@SCHEDULESTATUS": "" }, resume).payloads, [{ "@SCHEDULERESUME": "resume" }]);
+  assert.deepEqual(diff({ "@SCHEDULESTATUS": "Following Schedule" }, resume).payloads, []);
+});
+
+test("resume: a unit with no schedule is reported, not sent anything", () => {
+  const r = diff({}, resume);
+  assert.deepEqual(r.payloads, []);
+  assert.match(r.problems[0], /no EcoNet schedule/);
 });
 
 test("retries: 30s, 1m, 2m, 5m, then every 10m", () => {

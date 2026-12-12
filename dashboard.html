@@ -256,12 +256,16 @@ function waterHeaterTile(wh) {
   const pretty = (m) => (m ? m.toLowerCase().replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "");
   const value = !r ? "–" : r.enabled ? `${r.setpointF}°` : "Off";
   const want = wh.desired;
-  const matches = r && want && (want.enabled ? r.enabled && r.mode === want.mode && r.setpointF === want.setpointF : r.enabled === false);
+  const matches = r && want && (want.resume ? r.scheduleStatus === "Following Schedule"
+    : want.enabled ? r.enabled && r.mode === want.mode && r.setpointF === want.setpointF : r.enabled === false);
   let sub;
-  if (want && !matches) sub = `Sending ${want.enabled ? `${want.setpointF}° ${pretty(want.mode).toLowerCase()}` : "off"}${wh.attempts ? `, attempt ${wh.attempts}` : ""}`;
-  else if (wh.schedule) sub = new Date(wh.schedule.onAt) > new Date()
-    ? `On ${fmtWhen(new Date(wh.schedule.onAt))} at ${wh.settings.boostF}°`
-    : `${wh.settings.normalF}° from ${fmtWhen(new Date(wh.schedule.dropAt))}`;
+  if (want && !matches) sub = `${want.resume ? "Resuming EcoNet schedule" : `Sending ${want.enabled ? `${want.setpointF}° ${pretty(want.mode).toLowerCase()}` : "off"}`}${wh.attempts ? `, attempt ${wh.attempts}` : ""}`;
+  else if (wh.schedule) {
+    const now = new Date();
+    sub = new Date(wh.schedule.onAt) > now ? `On ${fmtWhen(new Date(wh.schedule.onAt))} at ${wh.settings.boostF}°`
+      : new Date(wh.schedule.dropAt) > now ? `${wh.settings.normalF}° from ${fmtWhen(new Date(wh.schedule.dropAt))}`
+      : `EcoNet schedule from ${fmtWhen(new Date(wh.schedule.resumeAt))}`;
+  }
   else sub = r?.enabled ? pretty(r.mode) : r ? "Off while away" : "Not read yet";
   const pill = !r ? null : !r.connected ? statusPill("var(--critical)", "Offline")
     : wh.note ? statusPill("var(--warn)", "Retrying") : statusPill(r.enabled ? "var(--good)" : "var(--text-3)", r.enabled ? "On" : "Off");
@@ -334,7 +338,7 @@ function planCard() {
     const wh = status.waterHeater;
     if (wh?.enabled) {
       detail.push(wh.schedule
-        ? `Water heater off until ${fmtWhen(new Date(wh.schedule.onAt))}, then ${wh.settings.boostF}° until ${fmtWhen(new Date(wh.schedule.dropAt))}, then ${wh.settings.normalF}°.`
+        ? `Water heater off until ${fmtWhen(new Date(wh.schedule.onAt))}, then ${wh.settings.boostF}° until ${fmtWhen(new Date(wh.schedule.dropAt))}, then ${wh.settings.normalF}°, then its EcoNet schedule from ${fmtWhen(new Date(wh.schedule.resumeAt))}.`
         : `Water heater off while away${back ? "" : "; set a return time to have it back on for you"}.`);
     }
     detail.push(`Never below ${s.awayMinF}°: heats at ${s.awayMinF + 1}° any hour, until ${s.awayMinF + 3}°.`);

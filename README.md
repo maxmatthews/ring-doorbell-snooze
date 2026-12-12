@@ -12,7 +12,7 @@ Local-network glue for a Ring + IKEA Dirigera home. One Node service
 | 5 | **Meeting-triggered smart plug** — switch a SmartThings plug on when MeetingBar joins a meeting, off when the meeting is scheduled to end | Ring + SmartThings + a Mac | omit `MEETING_PLUG_TOKEN` |
 | 6 | **Govee outdoor lights** — permanent outdoor lights on at sunset and off at 23:15, with a random holiday scene in the run-up to a holiday | Govee + `LATITUDE` / `LONGITUDE` | omit `GOVEE_API_KEY` |
 | 7 | **Heat pump preheat + away mode** — heat the house to 64°F just before the 07:00 end of off-peak power, starting as late as the learned warm-up rate allows; while away, never below 48°F with heat banked off-peak, and 64°F again by the return time; local dashboard with Leviton breaker readings | LG ThinQ (+ `LATITUDE` / `LONGITUDE` for outdoor temps, + Dirigera for a room sensor) | omit `THINQ_PAT` |
-| 8 | **Water heater follows away mode** — a Rheem heat pump water heater off while away, back on at 140°F the night before the return, 120°F from 06:00 | Rheem EcoNet + feature 7 | omit `ECONET_EMAIL` |
+| 8 | **Water heater follows away mode** — a Rheem heat pump water heater off while away, back on at 140°F the night before the return, 120°F from 06:00, its EcoNet schedule resumed at 07:00 | Rheem EcoNet + feature 7 | omit `ECONET_EMAIL` |
 
 Each feature degrades independently: missing config disables just that
 feature and logs why at startup, and a setup failure (Dirigera unreachable,
@@ -554,15 +554,27 @@ schedule, `econet.mjs` for the API):
 
 | When | Water heater |
 | --- | --- |
-| Away mode on | Off (fully off, not Vacation) |
+| Away mode on | Off (fully off, not Vacation), which overrides its EcoNet schedule |
 | 23:00 the night before the return time | On, Energy Saver, 140°F |
 | 06:00 after that | 120°F (Energy Saver) |
-| "I'm home" before the schedule started, off-peak | On at 140°F now, 120°F at the next 06:00 |
-| "I'm home", or back the same day, during peak hours | Off until 23:00 that day, then 140°F; 120°F at the next 06:00 |
-| Home, nothing scheduled | Left alone |
+| 07:00 after that | EcoNet schedule resumed; the schedule is in charge from here |
+| "I'm home" before the schedule started, off-peak | On at 140°F now, 120°F at the next 06:00, schedule resumed at 07:00 |
+| "I'm home", or back the same day, during peak hours | Off until 23:00 that day, then 140°F; 120°F at the next 06:00, schedule resumed at 07:00 |
+| Home, nothing scheduled | Left alone (the EcoNet schedule runs it) |
 
-So a 5 PM Sunday return turns it on at 11 PM Saturday and drops it to 120°F
-at 6 AM Sunday. If the night before has already passed, it never heats the
+So a 5 PM Sunday return turns it on at 11 PM Saturday, drops it to 120°F at
+6 AM Sunday and hands it back to the EcoNet schedule at 7 AM. Times are
+`WATER_HEATER_ON_TIME`, `WATER_HEATER_DROP_TIME` and `WATER_HEATER_RESUME_TIME`.
+
+**EcoNet's schedule.** Keep the schedule on in the EcoNet app for everyday use.
+EcoNet's API has no switch that turns the schedule off. Any manual change
+overrides it ("Schedule overridden"), so switching the heater off for away
+mode suspends it. The 07:00 step sends `@SCHEDULERESUME`, the app's own
+**Resume** button, and repeats it until the heater reports "Following
+Schedule". After 6 unconfirmed attempts it stops and logs an error asking you
+to resume the schedule in the app. A heater with no schedule
+(no `@SCHEDULESTATUS`) is left at 120°F. While away it re-checks every 30
+minutes and switches the heater off again if anything turned it back on. If the night before has already passed, it never heats the
 tank at peak prices: off-peak (23:00–07:00) it comes on straight away, and
 during peak hours it waits for 23:00 that day, even with you home. The
 schedule outlasts away mode, since the 06:00 drop often comes after you're

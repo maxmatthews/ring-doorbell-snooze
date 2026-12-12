@@ -6,13 +6,16 @@
  * away state and the heater's reported state, and carries out what it
  * returns through econet.mjs. test-water-heater.mjs drives it directly.
  *
- *   - Away: fully off.
+ *   - Away: fully off. That's a manual change, so EcoNet's own schedule is
+ *     overridden (suspended) until we resume it.
  *   - Back: on at 23:00 the night before you're back, in Energy Saver at
  *     140°F, so the tank is hot when you arrive; at the next 06:00 back to
- *     the everyday 120°F.
+ *     the everyday 120°F; at 07:00 after that, EcoNet's schedule resumed
+ *     (@SCHEDULERESUME), and from then on it's in charge again.
  *   - Away mode ended early ("I'm home"), or back the same day: on at 140°F
  *     right away if it's off-peak, else at 23:00 that day when off-peak
- *     starts -- never on at peak prices; down to 120°F at the next 06:00.
+ *     starts -- never on at peak prices; down to 120°F at the next 06:00,
+ *     schedule resumed at 07:00.
  *   - Home, nothing scheduled: left alone.
  *
  * The heater is on weak Wi-Fi and the cloud never acknowledges a command, so
@@ -29,6 +32,8 @@ export const WH_DEFAULTS = {
   onTime: "23:00",
   /** ...and down to the everyday setpoint at the next one of these. */
   dropTime: "06:00",
+  /** ...and EcoNet's own schedule resumed at the first one of these after that. */
+  resumeTime: "07:00",
   boostF: 140,
   normalF: 120,
   /** Energy Saver; the units call it "ENERGY SAVING" or "ENERGY SAVER". */
@@ -46,16 +51,24 @@ function nextAt(t, hhmm) {
   return today > t ? today : timeOnDay(new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1, 12), hhmm);
 }
 
+/** The first `hhmm` at or after `t`. */
+function atOrAfter(t, hhmm) {
+  const today = timeOnDay(t, hhmm);
+  return today >= t ? today : nextAt(t, hhmm);
+}
+
 /**
- * When the heater comes back on and when it drops to the everyday setpoint,
- * for a return at `returnAt` (a Date) seen from `now`.
+ * When the heater comes back on, when it drops to the everyday setpoint, and
+ * when EcoNet's schedule is resumed, for a return at `returnAt` (a Date)
+ * seen from `now`.
  *
  * On at onTime the evening before the return's date. If that's already
  * passed (back the same day, or "I'm home" -- returnAt = now): on now if
  * it's off-peak, else at the next onTime -- 23:00 that day -- rather than
- * heating the tank at peak prices. Down at the first dropTime after it comes on.
+ * heating the tank at peak prices. Down at the first dropTime after it comes
+ * on; the schedule resumed at the first resumeTime at or after that.
  *
- * @returns {{onAt: Date, dropAt: Date}}
+ * @returns {{onAt: Date, dropAt: Date, resumeAt: Date}}
  */
 export function waterHeaterSchedule(returnAt, now, opts = {}) {
   const o = { ...WH_DEFAULTS, ...opts };
@@ -63,24 +76,37 @@ export function waterHeaterSchedule(returnAt, now, opts = {}) {
   const nightBefore = timeOnDay(dayBefore, o.onTime);
   let onAt = nightBefore;
   if (nightBefore <= now) onAt = offPeakWindow(now, o.windowStart, o.windowEnd).inWindow ? now : nextAt(now, o.onTime);
-  return { onAt, dropAt: nextAt(onAt, o.dropTime) };
+  const dropAt = nextAt(onAt, o.dropTime);
+  return { onAt, dropAt, resumeAt: atOrAfter(dropAt, o.resumeTime) };
+}
+
+/** A persisted schedule's resume time; one saved before resumeAt existed resumes at the resumeTime after its dropAt. */
+export function scheduleResumeAt(schedule, opts = {}) {
+  const o = { ...WH_DEFAULTS, ...opts };
+  return schedule.resumeAt ? new Date(schedule.resumeAt) : atOrAfter(new Date(schedule.dropAt), o.resumeTime);
 }
 
 /**
  * What the heater should be doing now, or null to leave it alone.
  *
- * `schedule` is the persisted { onAt, dropAt } (ISO strings or Dates) of a
- * return, kept until it has fully played out -- past the end of away mode,
- * since the 06:00 drop often comes after you're back.
+ * `schedule` is the persisted { onAt, dropAt, resumeAt } (ISO strings or
+ * Dates) of a return, kept until it has fully played out -- past the end of
+ * away mode, since the 06:00 drop and 07:00 resume often come after you're
+ * back.
  *
- * @returns {null | {enabled: false, reason: string} | {enabled: true, mode: string, setpointF: number, final: boolean, reason: string}}
+ * @returns {null
+ *   | {enabled: false, reason: string}
+ *   | {enabled: true, mode: string, setpointF: number, final: false, reason: string}
+ *   | {resume: true, final: true, reason: string}}
  */
 export function planWaterHeater({ now, away, schedule, opts = {} }) {
   const o = { ...WH_DEFAULTS, ...opts };
   if (schedule) {
     const onAt = new Date(schedule.onAt);
     const dropAt = new Date(schedule.dropAt);
-    if (now >= dropAt) return { enabled: true, mode: o.mode, setpointF: o.normalF, final: true, reason: `${o.dropTime} after your return -- back to ${o.normalF}°F` };
+    const resumeAt = scheduleResumeAt(schedule, o);
+    if (now >= resumeAt) return { resume: true, final: true, reason: `${o.resumeTime} after your return -- EcoNet's schedule back in charge` };
+    if (now >= dropAt) return { enabled: true, mode: o.mode, setpointF: o.normalF, final: false, reason: `${o.dropTime} after your return -- ${o.normalF}°F until the schedule resumes at ${o.resumeTime}` };
     if (now >= onAt) return { enabled: true, mode: o.mode, setpointF: o.boostF, final: false, reason: `heating the tank for your return -- ${o.boostF}°F until ${o.dropTime}` };
   }
   if (away) return { enabled: false, reason: schedule ? `away -- off until ${fmt(new Date(schedule.onAt))}` : "away -- off" };
@@ -132,14 +158,20 @@ export function summarizeWaterHeater(equip) {
     setpointMinF: sp?.constraints?.lowerLimit ?? null,
     setpointMaxF: sp?.constraints?.upperLimit ?? null,
     running: equip["@RUNNING"] ?? null,
+    // "Following Schedule" / "Schedule overridden"; null where the unit has no schedule.
+    scheduleStatus: "@SCHEDULESTATUS" in equip ? String(equip["@SCHEDULESTATUS"] ?? "").trim() : null,
   };
 }
+
+/** @SCHEDULESTATUS once the unit is back on its own schedule. */
+export const FOLLOWING_SCHEDULE = "Following Schedule";
 
 /**
  * The commands still needed to get from `state` (summarizeWaterHeater) to
  * `desired` (planWaterHeater), in the order to send them -- on and mode
  * before the setpoint, since a heater that's off may ignore a setpoint.
- * Empty when it's already there.
+ * Empty when it's already there. For a resume, that's @SCHEDULERESUME until
+ * the unit reports it's following its schedule.
  *
  * @returns {{payloads: object[], problems: string[]}}  problems = things it
  *   can't do on this unit (no such mode, setpoint out of range)
@@ -148,6 +180,12 @@ export function diffWaterHeater(state, desired) {
   const payloads = [];
   const problems = [];
   if (!desired) return { payloads, problems };
+
+  if (desired.resume) {
+    if (state.scheduleStatus == null) problems.push("no EcoNet schedule to resume (no @SCHEDULESTATUS)");
+    else if (state.scheduleStatus !== FOLLOWING_SCHEDULE) payloads.push({ "@SCHEDULERESUME": "resume" });
+    return { payloads, problems };
+  }
 
   if (!desired.enabled) {
     if (state.enabled === false) return { payloads, problems };

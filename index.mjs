@@ -29,7 +29,7 @@ import { createGoveeClient } from "./govee.mjs";
 import { pickScene, planLights, localDateKey, timeOnDay, DEFAULT_SCENE, DEFAULT_LEAD_DAYS } from "./govee-lights.mjs";
 import { createThinqClient, summarizeAcState, acCommands } from "./thinq.mjs";
 import { createEconetClient } from "./econet.mjs";
-import { planWaterHeater, waterHeaterSchedule, summarizeWaterHeater, diffWaterHeater, retryDelayMs, WH_DEFAULTS } from "./water-heater.mjs";
+import { planWaterHeater, waterHeaterSchedule, scheduleResumeAt, summarizeWaterHeater, diffWaterHeater, retryDelayMs, WH_DEFAULTS } from "./water-heater.mjs";
 import {
   offPeakWindow,
   extractWarmups,
@@ -193,6 +193,7 @@ const ECONET_WATER_HEATER = (process.env.ECONET_WATER_HEATER || "").trim(); // b
 const WATER_HEATER_OPTS = {
   onTime: process.env.WATER_HEATER_ON_TIME || WH_DEFAULTS.onTime,
   dropTime: process.env.WATER_HEATER_DROP_TIME || WH_DEFAULTS.dropTime,
+  resumeTime: process.env.WATER_HEATER_RESUME_TIME || WH_DEFAULTS.resumeTime,
   boostF: num("WATER_HEATER_BOOST_F", WH_DEFAULTS.boostF),
   normalF: num("WATER_HEATER_NORMAL_F", WH_DEFAULTS.normalF),
   // A start that would land in peak hours waits for off-peak: the heat pump's window.
@@ -2187,12 +2188,14 @@ async function setThermostatAway(away, { returnAt } = {}) {
 
 // --- Rheem water heater (follows away mode) ----------------------------------------
 
-// Its schedule ({ onAt, dropAt }) lives in thermostatState.waterHeater, so it
-// survives restarts and outlasts away mode (the 06:00 drop is often after it).
+// Its schedule ({ onAt, dropAt, resumeAt }) lives in thermostatState.waterHeater,
+// so it survives restarts and outlasts away mode (the 06:00 drop and 07:00
+// resume of EcoNet's own schedule are often after it).
 const WATER_HEATER_SETTLE_MS = 3000; // between the commands of one change
 const WATER_HEATER_RECHECK_MS = 30 * 60 * 1000; // re-read a heater that's where it should be
 const WATER_HEATER_ESCALATE_AFTER = 6; // attempts before failures are logged as errors
 const WATER_HEATER_RATE_LIMIT_MS = 15 * 60 * 1000; // at least this long after a 429
+const WATER_HEATER_RESUME_GIVE_UP = 6; // unconfirmed schedule resumes before handing it to you
 
 let econet = null;
 let waterHeaterBusy = false;
@@ -2221,15 +2224,15 @@ function setWaterHeaterPause(untilMs) {
 
 function waterHeaterSchedulePersisted() {
   const sch = thermostatState.waterHeater?.schedule;
-  return sch ? { onAt: new Date(sch.onAt), dropAt: new Date(sch.dropAt) } : null;
+  return sch ? { onAt: new Date(sch.onAt), dropAt: new Date(sch.dropAt), resumeAt: scheduleResumeAt(sch, WATER_HEATER_OPTS) } : null;
 }
 
 /** Set (from a return time) or clear the heater's return schedule. */
 function setWaterHeaterSchedule(returnAt, now = new Date()) {
   if (!waterHeaterEnabled) return;
   const sch = returnAt ? waterHeaterSchedule(returnAt, now, WATER_HEATER_OPTS) : null;
-  thermostatState = { ...thermostatState, waterHeater: { ...(thermostatState.waterHeater || {}), schedule: sch ? { onAt: sch.onAt.toISOString(), dropAt: sch.dropAt.toISOString() } : null } };
-  if (sch) log(`Water heater: on at ${WATER_HEATER_OPTS.boostF}°F ${sch.onAt.toLocaleString()}, ${WATER_HEATER_OPTS.normalF}°F from ${sch.dropAt.toLocaleString()}`);
+  thermostatState = { ...thermostatState, waterHeater: { ...(thermostatState.waterHeater || {}), schedule: sch ? { onAt: sch.onAt.toISOString(), dropAt: sch.dropAt.toISOString(), resumeAt: sch.resumeAt.toISOString() } : null } };
+  if (sch) log(`Water heater: on at ${WATER_HEATER_OPTS.boostF}°F ${sch.onAt.toLocaleString()}, ${WATER_HEATER_OPTS.normalF}°F from ${sch.dropAt.toLocaleString()}, EcoNet schedule resumed ${sch.resumeAt.toLocaleString()}`);
 }
 
 function waterHeaterNoteOnce(note, asError = false) {
@@ -2275,7 +2278,7 @@ async function waterHeaterTick() {
       clearTimeout(waterHeaterTimer);
       return;
     }
-    const key = JSON.stringify({ e: desired.enabled, m: desired.mode, s: desired.setpointF });
+    const key = JSON.stringify({ r: !!desired.resume, e: desired.enabled, m: desired.mode, s: desired.setpointF });
     if (key !== waterHeaterKey) {
       waterHeaterKey = key;
       waterHeaterAttempts = 0;
@@ -2302,17 +2305,30 @@ async function waterHeaterTick() {
     waterHeaterLast = { at: now.toISOString(), state };
     waterHeaterCheckedAt = +now;
     const { payloads, problems } = diffWaterHeater(state, desired);
-    const want = desired.enabled ? `on, ${desired.mode.toLowerCase().replace(/_/g, " ")}, ${desired.setpointF}°F` : "off";
+    const want = desired.resume ? "following its EcoNet schedule" : desired.enabled ? `on, ${desired.mode.toLowerCase().replace(/_/g, " ")}, ${desired.setpointF}°F` : "off";
+    const finishReturn = (how) => {
+      thermostatState = { ...thermostatState, waterHeater: { ...(thermostatState.waterHeater || {}), schedule: null } };
+      saveThermostatState();
+      log(`Water heater: ${how} -- return schedule done`);
+    };
 
     if (!payloads.length) {
       if (waterHeaterAttempts > 0) log(`Water heater: confirmed ${want} after ${waterHeaterAttempts} attempt${waterHeaterAttempts === 1 ? "" : "s"}`);
       waterHeaterAttempts = 0;
       waterHeaterNoteOnce(problems.length ? `can't fully do it on this unit: ${problems.join("; ")}` : null, !!problems.length);
-      if (desired.final && !problems.length) {
-        thermostatState = { ...thermostatState, waterHeater: { ...(thermostatState.waterHeater || {}), schedule: null } };
-        saveThermostatState();
-        log(`Water heater: back to everyday ${desired.setpointF}°F -- return schedule done`);
+      if (desired.resume) {
+        // Nothing to resume on this unit: hand it back as it is rather than re-checking forever.
+        finishReturn(problems.length ? `no EcoNet schedule to resume, left at ${state.setpointF}°F` : "EcoNet schedule back in charge");
       }
+      return;
+    }
+
+    // The resume never shows up as "Following Schedule": stop, and say so.
+    if (desired.resume && waterHeaterAttempts >= WATER_HEATER_RESUME_GIVE_UP) {
+      logError(`Water heater: EcoNet schedule still not resumed after ${waterHeaterAttempts} attempts (reports "${state.scheduleStatus}") -- resume it in the EcoNet app`, "");
+      waterHeaterNoteOnce(null);
+      waterHeaterAttempts = 0;
+      finishReturn("gave up resuming the EcoNet schedule");
       return;
     }
 
@@ -2327,7 +2343,8 @@ async function waterHeaterTick() {
       await econet.publish(equip, payload);
     }
     waterHeaterAttempts++;
-    const msg = `${desired.reason} -- sent ${payloads.map((p) => JSON.stringify(p)).join(" then ")} (attempt ${waterHeaterAttempts}; heater reports ${state.enabled ? `on, ${state.mode?.toLowerCase().replace(/_/g, " ")}, ${state.setpointF}°F` : "off"})`;
+    const reports = desired.resume ? `schedule "${state.scheduleStatus}"` : state.enabled ? `on, ${state.mode?.toLowerCase().replace(/_/g, " ")}, ${state.setpointF}°F` : "off";
+    const msg = `${desired.reason} -- sent ${payloads.map((p) => JSON.stringify(p)).join(" then ")} (attempt ${waterHeaterAttempts}; heater reports ${reports})`;
     if (waterHeaterAttempts > WATER_HEATER_ESCALATE_AFTER) logError(`Water heater: still not confirmed -- ${msg}`, "");
     else log(`Water heater: ${msg}`);
     if (problems.length) waterHeaterNoteOnce(`can't fully do it on this unit: ${problems.join("; ")}`, true);
@@ -2357,7 +2374,7 @@ function waterHeaterStatusBody() {
   return {
     enabled: true,
     settings: WATER_HEATER_OPTS,
-    schedule: schedule ? { onAt: schedule.onAt.toISOString(), dropAt: schedule.dropAt.toISOString() } : null,
+    schedule: schedule ? { onAt: schedule.onAt.toISOString(), dropAt: schedule.dropAt.toISOString(), resumeAt: schedule.resumeAt.toISOString() } : null,
     desired,
     reported: waterHeaterLast,
     attempts: waterHeaterAttempts,
