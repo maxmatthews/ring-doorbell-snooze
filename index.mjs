@@ -2800,6 +2800,18 @@ async function main() {
   }
   if (httpServerEnabled) startHttpServer();
 
+  // The hub connects now, not after Ring: it needs nothing from Ring, and the
+  // thermostat's room sensor and level-sync use it. Waiting meant a Ring
+  // startup that stalled (getLocations has no timeout) left the hub
+  // unconnected indefinitely while everything else ran. Only the sunset close
+  // needs Ring's door sensors, so that alone is scheduled further down.
+  if (blindsEnabled) {
+    startDirigeraHealthChecks();
+    // Deliberately not awaited: establishDirigera only returns once it has
+    // connected, and an unreachable hub must not hold up the rest of startup.
+    establishDirigera().catch((err) => logError("Dirigera connection loop stopped", err));
+  }
+
   const ringApi = new RingApi({
     refreshToken: REFRESH_TOKEN,
     cameraStatusPollingSeconds: 20,
@@ -2927,12 +2939,9 @@ async function main() {
 
   if (blindsEnabled) {
     // Sunset runs off a timer, so schedule it regardless of whether the hub is
-    // reachable right now -- by evening the retry loop will have connected.
+    // reachable right now -- by evening the retry loop (started above) will
+    // have connected.
     scheduleSunset(sensors);
-    startDirigeraHealthChecks();
-    // Deliberately not awaited: establishDirigera only returns once it has
-    // connected, and an unreachable hub must not hold up the Ring automation.
-    establishDirigera().catch((err) => logError("Dirigera connection loop stopped", err));
   }
 
   log("Automation active.");
