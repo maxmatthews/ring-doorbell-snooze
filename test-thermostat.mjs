@@ -6,8 +6,8 @@ import {
   offPeakWindow,
   extractWarmups,
   fitWarmupModel,
-  preheatStart,
-  planThermostat,
+  preheatStart as preheatStartAt,
+  planThermostat as planThermostatAt,
   meanForecast,
   extractCooldowns,
   fitCoolingModel,
@@ -35,6 +35,16 @@ function test(name, fn) {
     console.log(`      ${err.message.split("\n").join("\n      ")}`);
   }
 }
+
+// The timing tests below are worked out for a 64°F target, so they pin it:
+// they test the arithmetic, not the default (checked on its own below).
+const TEST_TARGET_F = 64;
+const preheatStart = (args) => preheatStartAt({ targetF: TEST_TARGET_F, ...args });
+const planThermostat = (args) => planThermostatAt({ ...args, opts: { targetF: TEST_TARGET_F, ...args.opts } });
+
+test("defaults: preheat (and return warm-up) to 68°F", () => {
+  assert.equal(DEFAULTS.targetF, 68);
+});
 
 const at = (d, h, m = 0) => new Date(2026, 10, d, h, m); // November 2026, local
 const hhmm = (date) => `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;

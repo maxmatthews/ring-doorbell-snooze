@@ -8,7 +8,7 @@
  * Two jobs:
  *
  *   Overnight preheat (VTOU). Power is cheap from the off-peak start (23:00)
- *   to the off-peak end (07:00). The house should reach the target (64°F) just
+ *   to the off-peak end (07:00). The house should reach the target (68°F) just
  *   before the end -- not hours early, which wastes heat leaking out of a warm
  *   house, and not late, which spills heating into the peak. The start time is
  *   worked back from how fast the house warms, learned from past heating runs
@@ -32,7 +32,7 @@ import { timeOnDay, localDateKey } from "./govee-lights.mjs";
 const MS_PER_HOUR = 60 * 60 * 1000;
 
 export const DEFAULTS = {
-  targetF: 64,
+  targetF: 68,
   windowStart: "23:00",
   windowEnd: "07:00",
   /** Heat off at this time each morning (home mode). null = never. */
@@ -555,7 +555,7 @@ export function planThermostat({
  * With a return time (state.returnAt) set:
  *
  *   - Warm-up for your return comes first: the house is heated to targetF
- *     (64°F) to arrive just as you do, timed like the preheat, and held there.
+ *     (68°F) to arrive just as you do, timed like the preheat, and held there.
  *   - The bank also aims to have the house at targetF when you get back, if
  *     that's in the coming peak and banking that far still pays -- so
  *     the warm-up before you arrive is a top-up, not a peak-priced climb

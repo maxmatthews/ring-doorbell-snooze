@@ -11,7 +11,7 @@ Local-network glue for a Ring + IKEA Dirigera home. One Node service
 | 4 | **Level-sync retry** — re-send a house-wide blind level to the blinds that missed it, plus a full-open nudge | Ring + Dirigera | `BLIND_LEVEL_SYNC_ENABLED=false` |
 | 5 | **Meeting-triggered smart plug** — switch a SmartThings plug on when MeetingBar joins a meeting, off when the meeting is scheduled to end | Ring + SmartThings + a Mac | omit `MEETING_PLUG_TOKEN` |
 | 6 | **Govee outdoor lights** — permanent outdoor lights on at sunset and off at 23:15, with a random holiday scene in the run-up to a holiday | Govee + `LATITUDE` / `LONGITUDE` | omit `GOVEE_API_KEY` |
-| 7 | **Heat pump preheat + away mode** — heat the house to 64°F just before the 07:00 end of off-peak power, starting as late as the learned warm-up rate allows; while away, never below 48°F with heat banked off-peak, and 64°F again by the return time; local dashboard with Leviton breaker readings | LG ThinQ (+ `LATITUDE` / `LONGITUDE` for outdoor temps, + Dirigera for a room sensor) | omit `THINQ_PAT` |
+| 7 | **Heat pump preheat + away mode** — heat the house to 68°F just before the 07:00 end of off-peak power, starting as late as the learned warm-up rate allows; while away, never below 48°F with heat banked off-peak, and 68°F again by the return time; local dashboard with Leviton breaker readings | LG ThinQ (+ `LATITUDE` / `LONGITUDE` for outdoor temps, + Dirigera for a room sensor) | omit `THINQ_PAT` |
 | 8 | **Water heater follows away mode** — a Rheem heat pump water heater off while away, back on at 140°F the night before the return, 120°F from 06:00, its EcoNet schedule resumed at 07:00 | Rheem EcoNet + feature 7 | omit `ECONET_EMAIL` |
 
 Each feature degrades independently: missing config disables just that
@@ -374,7 +374,7 @@ the indoor temperature in whole degrees.
 
 Power is cheap from `THERMOSTAT_OFFPEAK_START` (23:00) to
 `THERMOSTAT_OFFPEAK_END` (07:00). The goal is to reach
-`THERMOSTAT_PREHEAT_TARGET_F` (64°F) just before 07:00. Starting hours early
+`THERMOSTAT_PREHEAT_TARGET_F` (68°F) just before 07:00. Starting hours early
 wastes heat leaking out of a warm house, and finishing late spills heating into
 peak hours.
 
@@ -385,17 +385,17 @@ time back from 07:00:
 
 `rate` is the predicted warm-up in °F/hour at the forecast outdoor temperature
 for the rest of the night. When now passes the start time it powers the unit
-on, sets HEAT, and sets the setpoint to 64°F, in that order, because the unit
+on, sets HEAT, and sets the setpoint to 68°F, in that order, because the unit
 rejects mode and setpoint writes while off. It never starts before 23:00, even
-when 23:00 is too late to make 64°F by 07:00. Until the first warm-up run has
+when 23:00 is too late to make 68°F by 07:00. Until the first warm-up run has
 been learned it also starts no later than `THERMOSTAT_PREHEAT_LATEST_START`
 (03:00, the hand-run routine). After that the model alone decides, earlier or
 later.
 
 - **Once per night.** The start is recorded in `.thermostat-state.json`. Change
   the thermostat by hand after it starts and your change sticks.
-- **Skipped** when the house is already at 64°F, or the unit is already heating
-  to 64°F or higher.
+- **Skipped** when the house is already at 68°F, or the unit is already heating
+  to 68°F or higher.
 - **At 07:00 the heat goes off** (`THERMOSTAT_HEAT_OFF_TIME`; blank = never),
   when peak power starts. This happens once a day, so heat you turn back on
   afterwards stays on. Only HEAT is switched off; cooling is left alone. A
@@ -425,7 +425,7 @@ or two apart. Runs learned from an earlier sensor keep counting until enough
 runs from the current one replace them.
 
 The unit still holds its setpoint on **its own** sensor. If the room runs
-cooler or warmer than that while heating, the house lands a little off 64°F.
+cooler or warmer than that while heating, the house lands a little off 68°F.
 The two lines on the dashboard show by how much, and the setpoint can be
 offset once there are a few nights of data.
 
@@ -470,7 +470,7 @@ three layers, highest priority first:
    `THERMOSTAT_AWAY_MARGIN_F` (2°F) above the floor at 23:00. It runs Newton's
    law of cooling backwards through tomorrow's hourly forecast. Then it heats
    to that **bank** as late in the night as the warm-up rate allows, the same
-   way the 64°F preheat is timed, and tops it up until 07:00. It never banks
+   way the 68°F preheat is timed, and tops it up until 07:00. It never banks
    more than the peak needs, since a warmer house only leaks faster. Two
    limits can make it bank less:
    - **Price check.** A degree banked at 07:00 costs the off-peak price ×
@@ -494,7 +494,7 @@ three layers, highest priority first:
 The unit's lowest heat setpoint is 60°F. When the bank target is below that,
 it heats toward 60 and cuts the power on reaching the target. When the target
 is above 60, the target is the setpoint. While away, the service owns the unit
-entirely, so leave it on any setting. The overnight 64°F preheat is suspended,
+entirely, so leave it on any setting. The overnight 68°F preheat is suspended,
 and coming home restores the power, mode and setpoint the unit had when away
 mode started.
 
@@ -511,20 +511,20 @@ cool-downs are learned.
 
 While away you can set when you'll be back (the dashboard's **Back home**
 field, or `POST /thermostat/return`). The house is then at
-`THERMOSTAT_PREHEAT_TARGET_F` (64°F) when you walk in:
+`THERMOSTAT_PREHEAT_TARGET_F` (68°F) when you walk in:
 
-- **Warm-up.** It heats to 64°F to arrive just as you do, timed like the
-  preheat from the house's temperature and the warm-up rate, and then holds 64.
+- **Warm-up.** It heats to 68°F to arrive just as you do, timed like the
+  preheat from the house's temperature and the warm-up rate, and then holds 68.
   This comes before everything else, the floor guard included.
 - **Bank for it.** If you're back during the coming peak, tonight's bank aims
-  to still have the house at 64°F when you get back. The same price check
+  to still have the house at 68°F when you get back. The same price check
   applies: if that's too far into the peak to be worth banking, it banks for
   the floor as usual. Whatever's left is a short warm-up before you arrive.
   The 70°F cap still holds.
 - **Back overnight.** If you're back before 07:00, there's no bank. The warm-up
   runs on off-peak power.
 - **On the return time** away mode ends by itself and the heat is left **on**
-  at 64°F, rather than going back to how it was when you left. Home mode
+  at 68°F, rather than going back to how it was when you left. Home mode
   takes over from there, including the 07:00 heat-off.
 
 The time must be in the future and within 90 days. "I'm home" clears it.
